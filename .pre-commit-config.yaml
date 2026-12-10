@@ -1,0 +1,44 @@
+# Local leak guardrails. Install once per clone:
+#   pre-commit install --hook-type pre-commit --hook-type commit-msg --hook-type pre-push
+# The private denylist lives outside the repo (see .githooks/internal-scan.py).
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: ['--maxkb=1024']
+      - id: check-merge-conflict
+      - id: detect-private-key
+
+  - repo: local
+    hooks:
+      - id: gitleaks-staged
+        name: gitleaks (staged changes)
+        entry: gitleaks git --pre-commit --staged --config .gitleaks.toml --redact --no-banner --exit-code 1 .
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
+      - id: internal-scan-staged
+        name: internal denylist (staged files, author identity)
+        entry: python3 .githooks/internal-scan.py --files
+        language: system
+        stages: [pre-commit]
+      - id: internal-scan-commit-msg
+        name: internal denylist (commit message)
+        entry: python3 .githooks/internal-scan.py --commit-msg
+        language: system
+        stages: [commit-msg]
+      - id: internal-scan-pushed
+        name: internal denylist (commits being pushed)
+        entry: python3 .githooks/internal-scan.py --pre-push
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+      - id: gitleaks-history
+        name: gitleaks (full history before push)
+        entry: gitleaks git --config .gitleaks.toml --log-opts=--all --redact --no-banner --exit-code 1 .
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

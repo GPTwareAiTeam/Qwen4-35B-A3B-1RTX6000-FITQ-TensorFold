@@ -1,0 +1,259 @@
+<h1 align="center">Qwen4-35B-A3B (FITQ t4/t6) on 1× RTX PRO 6000 Blackwell Max-Q</h1>
+
+<p align="center">
+  <sub>FITQ <code>et4-dt6</code> + DFlash2 · <code>1× 300 W</code> RTX PRO 6000 Blackwell (<code>sm_120</code>) · TensorFold 1.3.10 · 100% lossless greedy decode</sub>
+</p>
+
+Serving recipe and reproduction harnesses for **Qwen4-35B-A3B** quantized to **FITQ `et4-dt6`**
+(routed experts 4-bit, dense/attention/GDN weights 6-bit, `lm_head` int8; `model.fitq` 39.86 GB), with the
+standalone **DFlash2 8.00 bpw** FITQ drafter, on a single 96 GB RTX PRO 6000 Blackwell Max-Q at a 300 W power
+limit. Speculative decoding here is **lossless**: with drafts enabled, greedy output is identical to drafts-off
+output, token for token.
+
+Every number on this page was measured on **one binary** (`out-final27`), **one GPU**, with the **prompt cache
+off** and **natural-length replies**. Internal test logs also show the same numbers for the 20- and 192-token
+gates, so the tables can be reproduced end to end with the harnesses in [`benchmarks/`](benchmarks).
+
+## Release
+
+| item | value |
+|---|---|
+| Engine | TensorFold `tensorfold-native` 1.3.10, release branch `qwen4-final` @ `d5fdbbfd763926b6681da5ce78aebb543680e0fc` |
+| Patch base | upstream TensorFold `2866350d5c4230832e5f2807f9e78d6172056275` (2026-12-05) |
+| Patch | [`patches/tensorfold-qwen4-fitq-sm120.patch`](patches/tensorfold-qwen4-fitq-sm120.patch) (214 files) |
+| Binary | `tensorfold-native`, sha256 `ee071fa9114ff0f63049f4d6eb8bb3da37be0f0dbb80bb533c28fb370e837427` |
+| Build | `zig build -Dnvcc=<cuda>/bin/nvcc -Dsm=120 -Dcpu=x86_64_v3 -Doptimize=fast -Dstrip=true native` (Zig 0.17.0, nvcc 13.2.78) |
+| Model pack | `Qwen4-35B-A3B-FITQ-et4-dt6-cbroad`: `model.fitq` 39.86 GB, sha256 `ceb3832ba8e6d59a0b98c08e7e743ba352015169a2f0c58760a5fd5b86f64fbb` |
+| Drafter | `Qwen4-35B-A3B-DFlash2-FITQ-8.00bpw-Morrowmake` (5 layers, block of 8, up to 7 drafts per round), 499 MB, sha256 `074424d6f9fcefbb37cdaa0cf7af6b54b9cbb2db77738b01c6a3dad7a432ef0d` |
+| GPU | NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition (sm_120, 188 SMs, 96 GB), 300 W limit, VBIOS 98.02.6A.00.03 |
+| Driver / CUDA | 595.99.02 / CUDA 13.2 |
+| Host | Intel Xeon w5-3435X (32 threads), 503 GB RAM, Linux 6.17.0-1033-oem |
+| SM clock during the suite | median 2302 MHz under load (578 one-second samples at ≥ 50% utilisation; p05 2122, p95 2340); median board power 269 W |
+
+### Serve command
+
+```sh
+tensorfold-native serve /path/to/Qwen4-35B-A3B-FITQ-et4-dt6-cbroad \
+  --drafter /path/to/Qwen4-35B-A3B-DFlash2-FITQ-8.00bpw-Morrowmake \
+  --kv-cache int8 --context 65536 --parallel 16 --prompt-cache-gib 0
+```
+
+`--prompt-cache-gib 0` is how every benchmark below was run. In production the prompt cache can stay on; it only
+affects requests that share a prefix with an earlier one.
+
+### Defaults and kill switches
+
+Every speed feature below is on by default and lossless. Each can be turned off with an environment variable.
+
+| feature | default | off switch |
+|---|---|---|
+| Measured shared-round draft pricing (multi-stream) | on | `TF_QWEN4_SHARED_COSTS=0` |
+| Copy-ahead drafting (proposals copied from earlier context; JSON, edits) | on | `TF_QWEN4_SUFFIX=0` |
+| 4-bit drafting head for batches of ≤ 4 streams (draft only; verify keeps the int8 head) | on | `TF_QWEN4_DFLASH2_HEAD4=0`; `TF_QWEN4_DFLASH2_HEAD4_MAX_STREAMS=N` changes the limit (0 = all batches) |
+| Restricted drafter vocabulary | on | `TF_QWEN4_DFLASH2_VOCAB=0` |
+| One-launch hyper-connection boundary for 17–64 rows | on | `TF_QWEN4_HC_WIDE=0` |
+| Persistent hyper-connection boundary (≥ 5 verify rows) | on | `TF_QWEN4_HC_PERSIST=0` |
+| Engram n-gram tables on the GPU (~19.4 GiB of VRAM) | on | `TF_QWEN4_ENGRAM_GPU=0` (host lookup path, same output) |
+
+**GPU Engram VRAM.** The n-gram (Engram) tables live in VRAM by default and use about **19.4 GiB**, on top of the
+weights and KV cache. On a 96 GB card with 16 streams that fits; on a smaller card, or when the VRAM is needed for
+a longer context, set `TF_QWEN4_ENGRAM_GPU=0`. The host path produces the same output.
+
+## Methodology
+
+- **One binary, one GPU, nothing else running on it.** Each timed run waits until the GPU is at ≤ 2% utilisation
+  and below 75 °C for five 30-second samples.
+- **Prompt cache off everywhere.** Every server ran with `--prompt-cache-gib 0`. All 17 server logs show
+  `prompt_cache_mib=0`, and all 433 logged requests show `cached=0`. The harnesses stop with an error if either
+  check fails.
+- **Natural length.** Every decode benchmark stops at the model's own end-of-sequence (`ignore_eos=false`), up to
+  the `max_tokens` cap listed per table. No reply was padded or forced. The only request with `ignore_eos=true`
+  is the prefill probe (`max_tokens=1`), which measures time to first token and decodes nothing.
+- **Decode speed** = (completion tokens − 1) / (time of last token − time of first token). This is the server's own
+  `tok/s` and is the same formula in every harness. Time to first token is reported separately.
+- **Greedy (T=0) unless the table says otherwise.** "Default sampling" uses the model's `generation_config.json`
+  (temperature 1.0, top_p 0.95, top_k 20). Speculative decoding speed at T>0 varies more from run to run, because
+  sampled text drafts less predictably.
+- **Medians.** Each table states its repetition count.
+- **Thermals.** The card is a 300 W Max-Q. In the sustained 12- and 16-stream default-sampling runs it reached
+  88–89 °C, and the SM clock dropped to 1.95–2.15 GHz for about 70 s (66 of the 578 busy samples). Those rows
+  include that throttling; we left it in rather than re-running until we got a cooler result.
+
+## Results
+
+### Single stream, natural prompts (5 reps, median)
+
+Same binary, 2048-token cap, greedy, thinking off. Prompts: an LRU-cache class (code), a lighthouse short story
+(prose), 10 fictional JSON user records (8 concurrent). Harness: `benchmarks/pubbench_rel.py --suite ours`.
+
+| case | streams | tok/s per user | total tok/s |
+|---|---|---|---|
+| code | 1 | **660.2** (658.7–661.0) | 606.9 |
+| prose | 1 | **327.4** (327.3–327.4) | 325.8 |
+| code | 4 | **406.3** (406.1–406.5) | 1200.1 |
+| JSON | 8 | **355.8** (354.3–356.1) | 1856.2 |
+
+### Prompt suite, single stream (3 runs, median; 1 warm-up)
+
+1024-token cap (256 for the B-tree and LRU-cache prompts). Harness: `benchmarks/pubbench_rel.py --suite pub`.
+
+| prompt | greedy, thinking off | greedy, thinking on | default sampling | tokens (greedy, thinking off) |
+|---|---|---|---|---|
+| Prose: history of the printing press | **333.6** | 337.6 | 317.5 | 1024 |
+| Code: red-black tree module + tests | **697.9** | 480.7 | 410.8 | 1024 |
+| Reasoning: two trains meeting | **745.7** | 778.2 | 682.7 | 547 |
+| Prose: how B-trees work (256 tokens) | **388.4** | | | 256 |
+| Code: LRU cache with TTL (256 tokens) | **532.2** | | | 256 |
+
+Time to first token for these prompts: 14–18 ms. The default-sampling code row varied most between runs
+(388–573 tok/s).
+
+### Concurrency (3 reps per point, median; min–max in brackets)
+
+The printing-press prose prompt with " Focus on aspect number i." appended per stream, 1024-token cap, all streams
+started together. Total = all completion tokens / wall time. Harness: `benchmarks/pubbench_rel.py --suite pub`.
+
+| streams | total tok/s, greedy | per stream, greedy | total tok/s, default sampling | per stream, default sampling | TTFT p50 |
+|---|---|---|---|---|---|
+| 1 | **331.6** (331.3–331.6) | 333.0 | 320.0 (311.0–350.5) | 321.3 | 0.015 s |
+| 2 | **539.7** (526.7–540.7) | 271.4 | 493.1 (489.2–498.1) | 256.2 | 0.022 s |
+| 4 | **772.1** (753.9–775.6) | 199.1 | 726.8 (726.7–739.2) | 200.2 | 0.036 s |
+| 8 | **1282.2** (1277.6–1285.0) | 164.6 | 1182.1 (1156.4–1198.3) | 162.5 | 0.064 s |
+| 12 | **1555.4** (1539.6–1584.2) | 140.0 | 1452.6 (1445.1–1496.7) | 141.1 | 0.092 s |
+| 16 | **1710.3** (1702.3–1744.9) | 130.7 | 1744.6 (1695.4–1799.0) | 125.5 | 0.119 s |
+
+### 64K context, single stream (3 reps × 4 prompts = 12 requests per row, median)
+
+Server started with `--context 65536`, 1024-token cap, greedy. Harness: `benchmarks/bench64k_rel.py`.
+
+| content | tok/s | tokens per verify round |
+|---|---|---|
+| code | **712.4** | 4.56 |
+| prose | **312.0** | 1.86 |
+| JSON | **811.1** | 5.03 |
+
+### Copy-ahead workloads, single stream (5 reps, mean)
+
+Harness: `benchmarks/bench_suffix.py`.
+
+| case | tok/s | accepted / proposed drafts |
+|---|---|---|
+| JSON (4 prompts) | **754.1** | 18100 / 27180 |
+| Code edit (rename + add a parameter, return the full function) | **1096.3** | 1765 / 1990 |
+
+### Prefill, time to first token (5 rounds, fresh server each round, median)
+
+Harness: `benchmarks/ttft_rel.py`.
+
+| prompt | tokens | TTFT | prefill rate |
+|---|---|---|---|
+| ~1k | 957 | **0.061 s** (0.060–0.061) | 15,689 tok/s |
+| ~4k | 4,089 | **0.193 s** (0.192–0.195) | 21,187 tok/s |
+| ~16k | 15,921 | **0.742 s** (0.733–0.746) | 21,457 tok/s |
+
+## Exactness and stability (release binary)
+
+| gate | result | harness |
+|---|---|---|
+| Speculative decoding is lossless: drafts-on output == drafts-off greedy output, 20 prompts, 192 tokens | **20/20 identical** | `benchmarks/onoff.py` |
+| Long context (~11,000-token prompts), drafts on == off | **4/4 identical** | `benchmarks/onoff_long.py` |
+| Hang check: 8 and 16 concurrent streams (`--parallel 16`, 16 active), 2 reps each | **0 hangs** | `benchmarks/hangcheck_ms.py` |
+
+Every change on the path to this release also passed these gates when it shipped. Kernel changes were
+byte-compared against the code they replaced, on real weights.
+
+## Progression on this card
+
+Three builds measured back to back in one run with the same harness (3 reps, median, prompt cache off: 9/9 server
+logs `prompt_cache_mib=0`, 126/126 requests `cached=0`). out-final5 was the first integrated t4/t6 build
+(2026-12-08); out-final21 was the 2026-12-09 midday build.
+
+| case | out-final5 | out-final21 | **out-final27** | final27 vs final5 |
+|---|---|---|---|---|
+| code, 1 stream (tok/s) | 410.5 | 616.8 | **659.0** | ×1.61 |
+| prose, 1 stream (tok/s) | 202.7 | 310.3 | **327.3** | ×1.61 |
+| code, 4 streams (tok/s per user) | 300.3 | 341.1 | **406.1** | ×1.35 |
+| JSON, 8 streams (tok/s per user) | 301.4 | 318.2 | **354.4** | ×1.18 |
+| JSON, 8 streams (total tok/s) | 1572.7 | 1798.0 | **1822.4** | ×1.16 |
+
+out-final21 and out-final27 produce byte-identical replies (same output hash, same token counts). out-final5
+predates row-invariant verify: its drafts-on replies were not identical to greedy, so it generated different text
+for the same prompts (1555 vs 1097 tokens for code, 574 vs 757 for prose). Its row compares speed on different
+replies to the same prompt.
+
+## Main changes, in shipping order
+
+| change | what it did |
+|---|---|
+| t6 dense GEMV split-K fill and batched same-input launches; shared expert on a high-priority side stream | brought the t4/t6 pack to parity with t4/t8 at one user |
+| Launch folding (MoE 7 → 5 launches/layer, drafter 139 → ~109, GDN and producer folds) | fewer, wider kernels |
+| Hyper-connection boundary: 7–8 launches → 3, front half spread over rows × 4 CTAs, PDL with early trigger and weight prefetch before the wait | the largest single-user kernel wins |
+| Row-invariant verify (1-row decode uses the multi-row kernels) | made drafts-on output bit-identical to drafts-off |
+| Persistent hyper-connection boundary for ≥ 5 verify rows; one-launch boundary for 17–64 rows | multi-stream (4–8 users) |
+| Prefill: tuned split-K for 129–2048-row dense GEMM, right-sized MoE staging, pipelined GDN scan | TTFT |
+| Restricted drafter vocabulary, merged drafter trunk launches, Engram tables on the GPU | drafter round cost |
+| PDL on three more target-layer edges | single user |
+| Calibrated, floored draft pricing and measured shared-round pricing for continuous batching | 4–16 streams |
+| Copy-ahead drafting | JSON and code edits |
+| 4-bit drafting head for small batches | single user and 4 users |
+
+## Known limits
+
+- Default-sampling (T>0) decode varies more between runs than greedy.
+- The 300 W Max-Q card throttles thermally under sustained 12–16-stream load (see Methodology).
+- GPU Engram tables use ~19.4 GiB of VRAM. `TF_QWEN4_ENGRAM_GPU=0` moves them back to host memory with the same
+  output.
+
+---
+
+## Quality & Fidelity
+
+> **Placeholder — to be filled from the live-engine quality run.**
+>
+> This section will carry the KLD / PPL / NIAH / task tables measured on the packaged FITQ `et4-dt6` weights
+> (reference: BF16 original), with the harness and settings used for each row. Until it lands, treat quality as
+> pending; the speed, exactness and stability results above are complete and reproducible.
+
+---
+
+## Quick start
+
+```sh
+# 1. build the engine: upstream TensorFold + this recipe's patch
+git clone https://github.com/ashhart/TensorFold.git tensorfold
+./scripts/build.sh --tensorfold tensorfold --cuda /usr/local/cuda --out ./out
+
+# 2. fetch the model pack and the drafter (set the two repo ids first; see scripts/fetch.sh)
+MODEL_REPO=<hf-org>/<model-pack> DRAFTER_REPO=<hf-org>/<drafter> ./scripts/fetch.sh --dir ./weights
+
+# 3. serve
+./scripts/serve.sh --bin ./out/native/bin/tensorfold-native \
+  --pack ./weights/Qwen4-35B-A3B-FITQ-et4-dt6-cbroad \
+  --drafter ./weights/Qwen4-35B-A3B-DFlash2-FITQ-8.00bpw-Morrowmake \
+  --context 65536 --parallel 16
+
+# 4. reproduce a table (attaches to the running server; asserts cached=0 on every request)
+python3 benchmarks/pubbench_rel.py --url http://127.0.0.1:8080 --suite pub
+```
+
+`scripts/build.sh` checks out the patch base, applies `patches/tensorfold-qwen4-fitq-sm120.patch`, records
+`git apply --check` output, and builds with the exact release flags. `scripts/serve.sh` prints the resolved
+command before exec'ing it.
+
+## Layout
+
+```
+patches/     TENSORFOLD_BASE_COMMIT, tensorfold-qwen4-fitq-sm120.patch
+scripts/     build.sh, serve.sh, fetch.sh
+benchmarks/  common.py + the release harnesses and gates
+```
+
+## Licence and credits
+
+- **TensorFold** (engine): Apache License 2.0, `Copyright 2026 TensorFold contributors`; see [`LICENSE`](LICENSE),
+  [`NOTICE`](NOTICE) and the third-party notices in `LICENSES/`.
+- **FITQ format and converter**: [Morrowmake](https://github.com/Morrowmake/fitq) (spec CC BY 4.0; converter and
+  reference decoders Apache-2.0).
+- **DFlash2 drafter**: `Qwen4-35B-A3B-DFlash2-FITQ-8.00bpw-Morrowmake` (Morrowmake).
+- **Qwen4-35B-A3B** weights: their own licence, shipped with the model pack; they are not redistributed here.
+- **This recipe** (patch, scripts, harnesses): Apache License 2.0, `Copyright 2026 GPTware`.
