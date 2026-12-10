@@ -11,8 +11,40 @@ limit. Speculative decoding here is **lossless**: with drafts enabled, greedy ou
 output, token for token.
 
 Every number on this page was measured on **one binary** (`out-final27`), **one GPU**, with the **prompt cache
-off** and **natural-length replies**. Internal test logs also show the same numbers for the 20- and 192-token
-gates, so the tables can be reproduced end to end with the harnesses in [`benchmarks/`](benchmarks).
+off** and **natural-length replies**. The tables can be reproduced end to end with the harnesses in
+[`benchmarks/`](benchmarks).
+
+## Performance at a glance
+
+One binary (`out-final27`), one GPU, prompt cache off, natural-length replies, 300 W cap. Decode tok/s is
+(completion tokens − 1) / (last token − first token). Every row is repeated with its spread in [Results](#results).
+
+| measurement | result |
+|---|---|
+| Single stream, code (2048-token cap) | **660.2 tok/s** |
+| Single stream, prose | **327.4 tok/s** |
+| 4 streams, code | **1,200.1 tok/s** total · **406.3** per user |
+| 8 streams, JSON records | **1,856.2 tok/s** total · **355.8** per user |
+| 16 streams, prose, greedy | **1,710.3 tok/s** total · **130.7** per user |
+| Cold prefill, ~16K prompt | **0.742 s** TTFT · **21,457 tok/s** |
+| 64K context, JSON, single stream | **811.1 tok/s** |
+| Lossless decoding | drafts on == off: **20/20** short, **4/4** long-context, **0 hangs** at 8 and 16 streams |
+| Quality vs BF16 | KLD **0.0457** WikiText-2 / **0.0302** 6-domain; needle **18/18**; task checks below |
+
+Concurrency, 3 reps per point, median. Prose prompt with a per-stream focus suffix, 1024-token cap:
+
+| streams | total tok/s, greedy | total tok/s, default sampling |
+|---|---|---|
+| 1 | 331.6 | 320.0 |
+| 2 | 539.7 | 493.1 |
+| 4 | 772.1 | 726.8 |
+| 8 | 1,282.2 | 1,182.1 |
+| 12 | 1,555.4 | 1,452.6 |
+| 16 | **1,710.3** | **1,744.6** |
+
+Every server ran with `--prompt-cache-gib 0`, and every request reported `cached=0`. Details, spreads and
+harnesses: [Results](#results), [Exactness](#exactness-and-stability-release-binary),
+[Quality & Fidelity](#quality--fidelity).
 
 ## Release
 
@@ -151,59 +183,6 @@ Harness: `benchmarks/ttft_rel.py`.
 | ~4k | 4,089 | **0.193 s** (0.192–0.195) | 21,187 tok/s |
 | ~16k | 15,921 | **0.742 s** (0.733–0.746) | 21,457 tok/s |
 
-## Exactness and stability (release binary)
-
-| gate | result | harness |
-|---|---|---|
-| Speculative decoding is lossless: drafts-on output == drafts-off greedy output, 20 prompts, 192 tokens | **20/20 identical** | `benchmarks/onoff.py` |
-| Long context (~11,000-token prompts), drafts on == off | **4/4 identical** | `benchmarks/onoff_long.py` |
-| Hang check: 8 and 16 concurrent streams (`--parallel 16`, 16 active), 2 reps each | **0 hangs** | `benchmarks/hangcheck_ms.py` |
-
-Every change on the path to this release also passed these gates when it shipped. Kernel changes were
-byte-compared against the code they replaced, on real weights.
-
-## Progression on this card
-
-Three builds measured back to back in one run with the same harness (3 reps, median, prompt cache off: 9/9 server
-logs `prompt_cache_mib=0`, 126/126 requests `cached=0`). out-final5 was the first integrated t4/t6 build
-(2026-12-08); out-final21 was the 2026-12-09 midday build.
-
-| case | out-final5 | out-final21 | **out-final27** | final27 vs final5 |
-|---|---|---|---|---|
-| code, 1 stream (tok/s) | 410.5 | 616.8 | **659.0** | ×1.61 |
-| prose, 1 stream (tok/s) | 202.7 | 310.3 | **327.3** | ×1.61 |
-| code, 4 streams (tok/s per user) | 300.3 | 341.1 | **406.1** | ×1.35 |
-| JSON, 8 streams (tok/s per user) | 301.4 | 318.2 | **354.4** | ×1.18 |
-| JSON, 8 streams (total tok/s) | 1572.7 | 1798.0 | **1822.4** | ×1.16 |
-
-out-final21 and out-final27 produce byte-identical replies (same output hash, same token counts). out-final5
-predates row-invariant verify: its drafts-on replies were not identical to greedy, so it generated different text
-for the same prompts (1555 vs 1097 tokens for code, 574 vs 757 for prose). Its row compares speed on different
-replies to the same prompt.
-
-## Main changes, in shipping order
-
-| change | what it did |
-|---|---|
-| t6 dense GEMV split-K fill and batched same-input launches; shared expert on a high-priority side stream | brought the t4/t6 pack to parity with t4/t8 at one user |
-| Launch folding (MoE 7 → 5 launches/layer, drafter 139 → ~109, GDN and producer folds) | fewer, wider kernels |
-| Hyper-connection boundary: 7–8 launches → 3, front half spread over rows × 4 CTAs, PDL with early trigger and weight prefetch before the wait | the largest single-user kernel wins |
-| Row-invariant verify (1-row decode uses the multi-row kernels) | made drafts-on output bit-identical to drafts-off |
-| Persistent hyper-connection boundary for ≥ 5 verify rows; one-launch boundary for 17–64 rows | multi-stream (4–8 users) |
-| Prefill: tuned split-K for 129–2048-row dense GEMM, right-sized MoE staging, pipelined GDN scan | TTFT |
-| Restricted drafter vocabulary, merged drafter trunk launches, Engram tables on the GPU | drafter round cost |
-| PDL on three more target-layer edges | single user |
-| Calibrated, floored draft pricing and measured shared-round pricing for continuous batching | 4–16 streams |
-| Copy-ahead drafting | JSON and code edits |
-| 4-bit drafting head for small batches | single user and 4 users |
-
-## Known limits
-
-- Default-sampling (T>0) decode varies more between runs than greedy.
-- The 300 W Max-Q card throttles thermally under sustained 12–16-stream load (see Methodology).
-- GPU Engram tables use ~19.4 GiB of VRAM. `TF_QWEN4_ENGRAM_GPU=0` moves them back to host memory with the same
-  output.
-
 ---
 
 ## Quality & Fidelity
@@ -282,6 +261,59 @@ Shipped configuration, temperature 0, thinking off. Every check is graded object
 - KL and perplexity are measured on prompt-pass (teacher-forced) logits in 2048-token chunks, which read K/V back from the int8 cache. Long-context retrieval is covered separately by the needle test.
 - Task-check sample sizes are small (8–15 per category). They are sanity checks, not benchmark scores.
 - Code tests ran in a temporary directory with a minimal environment and use no network.
+
+## Exactness and stability (release binary)
+
+| gate | result | harness |
+|---|---|---|
+| Speculative decoding is lossless: drafts-on output == drafts-off greedy output, 20 prompts, 192 tokens | **20/20 identical** | `benchmarks/onoff.py` |
+| Long context (~11,000-token prompts), drafts on == off | **4/4 identical** | `benchmarks/onoff_long.py` |
+| Hang check: 8 and 16 concurrent streams (`--parallel 16`, 16 active), 2 reps each | **0 hangs** | `benchmarks/hangcheck_ms.py` |
+
+Every change on the path to this release also passed these gates when it shipped. Kernel changes were
+byte-compared against the code they replaced, on real weights.
+
+## Progression on this card
+
+Three builds measured back to back in one run with the same harness (3 reps, median, prompt cache off: 9/9 server
+logs `prompt_cache_mib=0`, 126/126 requests `cached=0`). out-final5 was the first integrated t4/t6 build
+(2026-12-08); out-final21 was the 2026-12-09 midday build.
+
+| case | out-final5 | out-final21 | **out-final27** | final27 vs final5 |
+|---|---|---|---|---|
+| code, 1 stream (tok/s) | 410.5 | 616.8 | **659.0** | ×1.61 |
+| prose, 1 stream (tok/s) | 202.7 | 310.3 | **327.3** | ×1.61 |
+| code, 4 streams (tok/s per user) | 300.3 | 341.1 | **406.1** | ×1.35 |
+| JSON, 8 streams (tok/s per user) | 301.4 | 318.2 | **354.4** | ×1.18 |
+| JSON, 8 streams (total tok/s) | 1572.7 | 1798.0 | **1822.4** | ×1.16 |
+
+out-final21 and out-final27 produce byte-identical replies (same output hash, same token counts). out-final5
+predates row-invariant verify: its drafts-on replies were not identical to greedy, so it generated different text
+for the same prompts (1555 vs 1097 tokens for code, 574 vs 757 for prose). Its row compares speed on different
+replies to the same prompt.
+
+## Main changes, in shipping order
+
+| change | what it did |
+|---|---|
+| t6 dense GEMV split-K fill and batched same-input launches; shared expert on a high-priority side stream | brought the t4/t6 pack to parity with t4/t8 at one user |
+| Launch folding (MoE 7 → 5 launches/layer, drafter 139 → ~109, GDN and producer folds) | fewer, wider kernels |
+| Hyper-connection boundary: 7–8 launches → 3, front half spread over rows × 4 CTAs, PDL with early trigger and weight prefetch before the wait | the largest single-user kernel wins |
+| Row-invariant verify (1-row decode uses the multi-row kernels) | made drafts-on output bit-identical to drafts-off |
+| Persistent hyper-connection boundary for ≥ 5 verify rows; one-launch boundary for 17–64 rows | multi-stream (4–8 users) |
+| Prefill: tuned split-K for 129–2048-row dense GEMM, right-sized MoE staging, pipelined GDN scan | TTFT |
+| Restricted drafter vocabulary, merged drafter trunk launches, Engram tables on the GPU | drafter round cost |
+| PDL on three more target-layer edges | single user |
+| Calibrated, floored draft pricing and measured shared-round pricing for continuous batching | 4–16 streams |
+| Copy-ahead drafting | JSON and code edits |
+| 4-bit drafting head for small batches | single user and 4 users |
+
+## Known limits
+
+- Default-sampling (T>0) decode varies more between runs than greedy.
+- The 300 W Max-Q card throttles thermally under sustained 12–16-stream load (see Methodology).
+- GPU Engram tables use ~19.4 GiB of VRAM. `TF_QWEN4_ENGRAM_GPU=0` moves them back to host memory with the same
+  output.
 
 ---
 
