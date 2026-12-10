@@ -16,16 +16,19 @@ off** and **natural-length replies**. The tables can be reproduced end to end wi
 
 ## Performance at a glance
 
-One binary (`out-final27`), one GPU, prompt cache off, natural-length replies, 300 W cap. Decode tok/s is
-(completion tokens − 1) / (last token − first token). Every row is repeated with its spread in [Results](#results).
+One binary (`out-final27`), one GPU, prompt cache off, natural-length replies, 300 W cap. Two timing windows are
+reported and they are not interchangeable: **per-stream** tok/s is (completion tokens − 1) / (last token − first
+token), which excludes the prompt pass and queueing; **aggregate** tok/s is all streams' completion tokens / wall
+time, which includes both. Aggregate is therefore not per-stream × streams. Every row is repeated with its spread
+in [Results](#results).
 
 | measurement | result |
 |---|---|
 | Single stream, code (2048-token cap) | **660.2 tok/s** |
 | Single stream, prose | **327.4 tok/s** |
-| 4 streams, code | **1,200.1 tok/s** total · **406.3** per user |
-| 8 streams, JSON records | **1,856.2 tok/s** total · **355.8** per user |
-| 16 streams, prose, greedy | **1,710.3 tok/s** total · **130.7** per user |
+| 4 streams, code | **1,200.1 tok/s** aggregate · **406.3** per stream |
+| 8 streams, JSON records | **1,856.2 tok/s** aggregate · **355.8** per stream |
+| 16 streams, prose, greedy | **1,710.3 tok/s** aggregate · **130.7** per stream |
 | Cold prefill, ~16K prompt | **0.742 s** TTFT · **21,457 tok/s** |
 | 64K context, JSON, single stream | **811.1 tok/s** |
 | Lossless decoding | drafts on == off: **20/20** short, **4/4** long-context, **0 hangs** at 8 and 16 streams |
@@ -56,7 +59,7 @@ harnesses: [Results](#results), [Exactness](#exactness-and-stability-release-bin
 | Binary | `tensorfold-native`, sha256 `ee071fa9114ff0f63049f4d6eb8bb3da37be0f0dbb80bb533c28fb370e837427` |
 | Build | `zig build -Dnvcc=<cuda>/bin/nvcc -Dsm=120 -Dcpu=x86_64_v3 -Doptimize=fast -Dstrip=true native` (Zig 0.17.0, nvcc 13.2.78) |
 | Model pack | `Qwen4-35B-A3B-FITQ-et4-dt6-cbroad`: `model.fitq` 39.86 GB, sha256 `ceb3832ba8e6d59a0b98c08e7e743ba352015169a2f0c58760a5fd5b86f64fbb` |
-| Pack bits | **4.294 bpw** across all GPU weights (35.5B params, 19.0 GB): routed experts **4.017 bpw**, dense/attention/GDN/shared/indexer **6-bit**, head 8-bit, embeddings and vision 8-bit rows; the 20.5B-param n-gram table (8-bit, 20.8 GB) stays in host RAM |
+| Pack bits | **4.294 bpw** across all GPU weights (35.5B params, 19.0 GB): routed experts **4.017 bpw**, dense/attention/GDN/shared/indexer **6-bit**, head 8-bit, embeddings and vision 8-bit rows; the 20.5B-param n-gram table (8-bit, 20.8 GB) is outside that figure: the engine looks it up from host RAM, or copies it to VRAM (its default, ~19.4 GiB) |
 | Drafter | `Qwen4-35B-A3B-DFlash2-FITQ-8.00bpw-Morrowmake` (5 layers, block of 8, up to 7 drafts per round), 499 MB, sha256 `074424d6f9fcefbb37cdaa0cf7af6b54b9cbb2db77738b01c6a3dad7a432ef0d` |
 | GPU | NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition (sm_120, 188 SMs, 96 GB), 300 W limit, VBIOS 98.02.6A.00.03 |
 | Driver / CUDA | 595.99.02 / CUDA 13.2 |
@@ -78,7 +81,7 @@ converter.
 | Embeddings, vision tower | `int8row` | 8.01 | 0.95B | 0.95 GB |
 | Router, norms, small tensors | exact BF16 | 16 | 0.04B | 0.08 GB |
 | **All GPU weights** | | **4.294** | 35.5B | **19.0 GB** |
-| N-gram (Engram) table, host RAM | `int8row` | 8.13 | 20.5B | 20.8 GB |
+| N-gram (Engram) table (outside the GPU-weight total) | `int8row` | 8.13 | 20.5B | 20.8 GB |
 
 The `.fitq` file is 39.86 GB (whole payload 5.696 bpw).
 
@@ -129,8 +132,9 @@ Every speed feature below is on by default and lossless. Each can be turned off 
 | Persistent hyper-connection boundary (≥ 5 verify rows) | on | `TF_QWEN4_HC_PERSIST=0` |
 | Engram n-gram tables on the GPU (~19.4 GiB of VRAM) | on | `TF_QWEN4_ENGRAM_GPU=0` (host lookup path, same output) |
 
-**GPU Engram VRAM.** The n-gram (Engram) tables live in VRAM by default and use about **19.4 GiB**, on top of the
-weights and KV cache. On a 96 GB card with 16 streams that fits; on a smaller card, or when the VRAM is needed for
+**Where the Engram table lives.** The table is stored in the pack as 8-bit rows and is not part of the 19.0 GB
+GPU-weight figure above. At run time the engine copies it into VRAM by default, which uses about **19.4 GiB** on
+top of the weights and KV cache and cuts lookup latency. On a 96 GB card with 16 streams that fits; on a smaller card, or when the VRAM is needed for
 a longer context, set `TF_QWEN4_ENGRAM_GPU=0`. The host path produces the same output.
 
 ## Methodology
@@ -160,7 +164,7 @@ a longer context, set `TF_QWEN4_ENGRAM_GPU=0`. The host path produces the same o
 Same binary, 2048-token cap, greedy, thinking off. Prompts: an LRU-cache class (code), a lighthouse short story
 (prose), 10 fictional JSON user records (8 concurrent). Harness: `benchmarks/pubbench_rel.py --suite ours`.
 
-| case | streams | tok/s per user | total tok/s |
+| case | streams | per stream (decode window) | aggregate (wall) |
 |---|---|---|---|
 | code | 1 | **660.2** (658.7–661.0) | 606.9 |
 | prose | 1 | **327.4** (327.3–327.4) | 325.8 |
@@ -185,9 +189,9 @@ Time to first token for these prompts: 14–18 ms. The default-sampling code row
 ### Concurrency (3 reps per point, median; min–max in brackets)
 
 The printing-press prose prompt with " Focus on aspect number i." appended per stream, 1024-token cap, all streams
-started together. Total = all completion tokens / wall time. Harness: `benchmarks/pubbench_rel.py --suite pub`.
+started together. Aggregate = all completion tokens / wall time; per stream = median of each stream's (tokens − 1) / decode time. Harness: `benchmarks/pubbench_rel.py --suite pub`.
 
-| streams | total tok/s, greedy | per stream, greedy | total tok/s, default sampling | per stream, default sampling | TTFT p50 |
+| streams | aggregate tok/s (wall), greedy | per stream (decode window), greedy | aggregate tok/s (wall), default sampling | per stream (decode window), default sampling | TTFT p50 |
 |---|---|---|---|---|---|
 | 1 | **331.6** (331.3–331.6) | 333.0 | 320.0 (311.0–350.5) | 321.3 | 0.015 s |
 | 2 | **539.7** (526.7–540.7) | 271.4 | 493.1 (489.2–498.1) | 256.2 | 0.022 s |
@@ -318,16 +322,17 @@ byte-compared against the code they replaced, on real weights.
 ## Progression on this card
 
 Three builds measured back to back in one run with the same harness (3 reps, median, prompt cache off: 9/9 server
-logs `prompt_cache_mib=0`, 126/126 requests `cached=0`). out-final5 was the first integrated t4/t6 build
+logs `prompt_cache_mib=0`, 126/126 requests `cached=0`). Per-stream figures use the decode window; totals use wall time (see [Performance at a glance](#performance-at-a-glance)).
+out-final5 was the first integrated t4/t6 build
 (2026-12-08); out-final21 was the 2026-12-09 midday build.
 
 | case | out-final5 | out-final21 | **out-final27** | final27 vs final5 |
 |---|---|---|---|---|
 | code, 1 stream (tok/s) | 410.5 | 616.8 | **659.0** | ×1.61 |
 | prose, 1 stream (tok/s) | 202.7 | 310.3 | **327.3** | ×1.61 |
-| code, 4 streams (tok/s per user) | 300.3 | 341.1 | **406.1** | ×1.35 |
-| JSON, 8 streams (tok/s per user) | 301.4 | 318.2 | **354.4** | ×1.18 |
-| JSON, 8 streams (total tok/s) | 1572.7 | 1798.0 | **1822.4** | ×1.16 |
+| code, 4 streams (per stream, decode window) | 300.3 | 341.1 | **406.1** | ×1.35 |
+| JSON, 8 streams (per stream, decode window) | 301.4 | 318.2 | **354.4** | ×1.18 |
+| JSON, 8 streams (aggregate, wall) | 1572.7 | 1798.0 | **1822.4** | ×1.16 |
 
 out-final21 and out-final27 produce byte-identical replies (same output hash, same token counts). out-final5
 predates row-invariant verify: its drafts-on replies were not identical to greedy, so it generated different text
@@ -342,7 +347,7 @@ replies to the same prompt.
 | Launch folding (MoE 7 → 5 launches/layer, drafter 139 → ~109, GDN and producer folds) | fewer, wider kernels |
 | Hyper-connection boundary: 7–8 launches → 3, front half spread over rows × 4 CTAs, PDL with early trigger and weight prefetch before the wait | the largest single-user kernel wins |
 | Row-invariant verify (1-row decode uses the multi-row kernels) | made drafts-on output bit-identical to drafts-off |
-| Persistent hyper-connection boundary for ≥ 5 verify rows; one-launch boundary for 17–64 rows | multi-stream: c4 +8.1%, c8 +4.3% per user, c1 unchanged |
+| Persistent hyper-connection boundary for ≥ 5 verify rows; one-launch boundary for 17–64 rows | multi-stream: c4 +8.1%, c8 +4.3% per stream, c1 unchanged |
 | Prefill: tuned split-K for 129–2048-row dense GEMM, right-sized MoE staging, pipelined GDN scan | TTFT |
 | Restricted drafter vocabulary, merged drafter trunk launches, Engram tables on the GPU | drafter round cost |
 | PDL on three more target-layer edges | single user |
@@ -377,8 +382,8 @@ upstream it goes as separate pull requests, one behaviour each.
 
 - Default-sampling (T>0) decode varies more between runs than greedy.
 - The 300 W Max-Q card throttles thermally under sustained 12–16-stream load (see Methodology).
-- GPU Engram tables use ~19.4 GiB of VRAM. `TF_QWEN4_ENGRAM_GPU=0` moves them back to host memory with the same
-  output.
+- The Engram table is copied to VRAM by default (~19.4 GiB, outside the 19.0 GB weight figure).
+  `TF_QWEN4_ENGRAM_GPU=0` keeps lookups in host RAM, with the same output.
 
 ---
 
