@@ -56,14 +56,56 @@ harnesses: [Results](#results), [Exactness](#exactness-and-stability-release-bin
 | Binary | `tensorfold-native`, sha256 `ee071fa9114ff0f63049f4d6eb8bb3da37be0f0dbb80bb533c28fb370e837427` |
 | Build | `zig build -Dnvcc=<cuda>/bin/nvcc -Dsm=120 -Dcpu=x86_64_v3 -Doptimize=fast -Dstrip=true native` (Zig 0.17.0, nvcc 13.2.78) |
 | Model pack | `Qwen4-35B-A3B-FITQ-et4-dt6-cbroad`: `model.fitq` 39.86 GB, sha256 `ceb3832ba8e6d59a0b98c08e7e743ba352015169a2f0c58760a5fd5b86f64fbb` |
+| Pack bits | **4.294 bpw** across all GPU weights (35.5B params, 19.0 GB): routed experts **4.017 bpw**, dense/attention/GDN/shared/indexer **6-bit**, head 8-bit, embeddings and vision 8-bit rows; the 20.5B-param n-gram table (8-bit, 20.8 GB) stays in host RAM |
 | Drafter | `Qwen4-35B-A3B-DFlash2-FITQ-8.00bpw-Morrowmake` (5 layers, block of 8, up to 7 drafts per round), 499 MB, sha256 `074424d6f9fcefbb37cdaa0cf7af6b54b9cbb2db77738b01c6a3dad7a432ef0d` |
 | GPU | NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition (sm_120, 188 SMs, 96 GB), 300 W limit, VBIOS 98.02.6A.00.03 |
 | Driver / CUDA | 595.99.02 / CUDA 13.2 |
 | Host | Intel Xeon w5-3435X (32 threads), 503 GB RAM, Linux 6.17.0-1033-oem |
 | SM clock during the suite | median 2302 MHz under load (578 one-second samples at ≥ 50% utilisation; p05 2122, p95 2340); median board power 269 W |
 
-### Serve command
+## How the pack was made
 
+The FITQ `et4-dt6` pack is GPTware's own conversion, calibrated and encoded with GPTware's in-house FITQ
+converter.
+
+### Codes
+
+| weights | code | bits | params | size |
+|---|---|---|---:|---:|
+| Routed experts (all layers) | `t4` (L 32, V 4, keep 2048, constrained endpoints) | 4.017 | 32.2B | 16.18 GB |
+| Dense, attention, GDN, shared, indexer, PLE projection, mixer | `t6` | 6.01 | 1.8B | 1.34 GB |
+| Head | `plain8` | 8.01 | 0.51B | 0.51 GB |
+| Embeddings, vision tower | `int8row` | 8.01 | 0.95B | 0.95 GB |
+| Router, norms, small tensors | exact BF16 | 16 | 0.04B | 0.08 GB |
+| **All GPU weights** | | **4.294** | 35.5B | **19.0 GB** |
+| N-gram (Engram) table, host RAM | `int8row` | 8.13 | 20.5B | 20.8 GB |
+
+The `.fitq` file is 39.86 GB (whole payload 5.696 bpw).
+
+### Calibration
+
+We built our own calibration corpus for this model rather than reusing another pack's. It is domain-mixed and
+weighted across chat, code, math, multilingual, structured output and tool use, and it includes generations the
+model produced itself (1,141 accepted replies: chat 177, code 219, math 154, multilingual 176, structured 175,
+tools 240). It was decontaminated against the evaluation sets.
+
+A four-arm study picked it: the reference arm (another pack's calibration), an in-house mix, a broad mix
+(`C_broad`) and a weighted domain mix. The broad mix won on every held-out set, 5.7% lower WikiText-2 KL than the
+reference arm, and about 3% better than the earlier self-calibrated pack on the same rows. The shipped pack uses
+that corpus, with two row lengths (256 and 512 tokens), 256 output rows, LDLQ damping 0.01.
+
+### Encoding
+
+- **LDLQ block error feedback** on the input side, 16-column blocks, damping 0.01 (`damp_out` 1.0).
+- **Expert chunk 16**, twosided MoE coverage with a 3.0 cap, so every expert row sees the calibration rows it is charged for.
+- **Effort per code**, measured on a held-out check: `t4` experts at FITQ's keep-2048 cap (2x measured -0.5% at 2.9x the time); `t6` experts 1x (2x was identical); dense `t6` at 2x.
+- **Constrained endpoints** and a 2048-row keep on `t4`, so the trellis does not drift at block boundaries.
+- **Pack-level check** before shipping, on the PyTorch path: KL 0.0458 WikiText-2, 0.0349 on a broad 11-domain held-out set, 0.0285 on FITQ held-out text. The live engine lands within +0% / +6% of that (see [Quality & Fidelity](#quality--fidelity)).
+
+The pack header records these settings (`t4` code with L 32 / V 4 / keep 2048, expert chunk 16, `moe_cover_cap`
+3.0, `t6` dense, `plain8` head, `int8row` table and vision) together with the converter commit.
+
+## Serve command
 ```sh
 tensorfold-native serve /path/to/Qwen4-35B-A3B-FITQ-et4-dt6-cbroad \
   --drafter /path/to/Qwen4-35B-A3B-DFlash2-FITQ-8.00bpw-Morrowmake \
@@ -73,7 +115,7 @@ tensorfold-native serve /path/to/Qwen4-35B-A3B-FITQ-et4-dt6-cbroad \
 `--prompt-cache-gib 0` is how every benchmark below was run. In production the prompt cache can stay on; it only
 affects requests that share a prefix with an earlier one.
 
-### Defaults and kill switches
+## Defaults and kill switches
 
 Every speed feature below is on by default and lossless. Each can be turned off with an environment variable.
 
