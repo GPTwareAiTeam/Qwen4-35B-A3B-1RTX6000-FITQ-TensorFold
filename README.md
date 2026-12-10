@@ -208,11 +208,80 @@ replies to the same prompt.
 
 ## Quality & Fidelity
 
-> **Placeholder — to be filled from the live-engine quality run.**
->
-> This section will carry the KLD / PPL / NIAH / task tables measured on the packaged FITQ `et4-dt6` weights
-> (reference: BF16 original), with the harness and settings used for each row. Until it lands, treat quality as
-> pending; the speed, exactness and stability results above are complete and reproducible.
+Measured on the release binary with the packaged FITQ `et4-dt6` weights, against the BF16 original.
+
+### KL divergence, perplexity and agreement
+
+- **What is measured.** The shipped CUDA engine's own full-vocabulary logits against the BF16 model's, on the same tokens.
+- **How the engine logits were read.** A separate evaluation build (not the release binary) adds one environment variable that writes the prompt pass's logits to a file. It changes no computation.
+  - The release binary, the evaluation build with the variable off, and the evaluation build with it on produce byte-identical greedy output (20 prompts).
+  - The written logits' argmax equals the emitted token.
+- **Requests.** Each row is sent as token ids; drafts off, prompt cache off.
+- **int8 KV is exercised.** Attention inside the prompt pass reads K/V back from the int8 cache, so the int8 row includes the cache quantization exactly as decoding sees it.
+- **Metrics.** Forward KL D(BF16 ‖ engine) and reverse KL over the full 248,320-token vocabulary; top-1 / top-5 (how often the engine's argmax / top-5 contains BF16's argmax); high-confidence flips (BF16 ≥ 90% sure and the engine's argmax differs); perplexity of the actual text.
+- **Datasets.** WikiText-2 test, 32 × 2048 tokens (65,504 scored); and a 6-domain held-out set (chat, code, math, structured, tools, multilingual), 21,395 scored assistant tokens.
+
+| set | engine KV cache | forward KL mean | p95 / p99 | reverse KL | top-1 | top-5 | high-confidence flips | perplexity BF16 → engine |
+|---|---|---|---|---|---|---|---|---|
+| WikiText-2 | **int8 (shipped)** | **0.0457** | 0.169 / 0.529 | 0.0455 | 91.57% | 99.78% | 31 / 20,060 (0.15%) | 7.354 → 7.356 (+0.03%) |
+| WikiText-2 | bf16 | 0.0457 | 0.172 / 0.517 | 0.0458 | 91.61% | 99.77% | 33 / 20,060 (0.16%) | 7.354 → 7.345 (−0.12%) |
+| 6-domain | **int8 (shipped)** | **0.0302** | 0.124 / 0.362 | 0.0303 | 94.38% | 99.85% | 4 / 11,344 (0.04%) | 3.484 → 3.477 (−0.19%) |
+| 6-domain | bf16 | 0.0290 | 0.120 / 0.330 | 0.0296 | 94.41% | 99.82% | 2 / 11,344 (0.02%) | 3.484 → 3.487 (+0.09%) |
+
+6-domain set by domain (engine, int8 KV; samples of 1,075–6,842 tokens each):
+
+| domain | tokens | forward KL | top-1 | top-5 | high-confidence flips | Δ perplexity |
+|---|---|---|---|---|---|---|
+| chat | 6,842 | 0.0269 | 94.05% | 99.94% | 0 / 3,168 | −0.33% |
+| code | 4,011 | 0.0094 | 98.18% | 100.00% | 0 / 2,904 | −0.10% |
+| math | 3,809 | 0.0200 | 96.30% | 100.00% | 0 / 2,439 | −0.28% |
+| multilingual | 3,392 | 0.0713 | 88.27% | 99.35% | 1 / 1,156 | −1.31% |
+| structured | 2,266 | 0.0294 | 93.03% | 99.74% | 0 / 775 | +0.24% |
+| tools | 1,075 | 0.0375 | 97.58% | 99.91% | 3 / 902 | +3.37% |
+
+Context for these numbers:
+
+- **BF16 against itself at a different batch size** (pure BF16 numerical noise) measures 0.0252 (WikiText-2) and 0.0188 (6-domain). The shipped engine is 1.6–1.8× that floor.
+- **int8 KV cache** changes forward KL against BF16 by +0.000 (WikiText-2) and +0.001 (6-domain). Engine int8 KV vs engine bf16 KV measured directly is 0.026 / 0.017, about the size of the BF16 noise floor.
+- **Pack-level simulation** (PyTorch, quantized weights with A8 activations, BF16 n-gram tables and bf16 attention): 0.0458 (WikiText-2), 0.0284 (6-domain), 0.0349 (an 11-domain broad held-out set). The live engine lands within +0% / +6% of it, so the CUDA kernels, the int8 Engram tables on the GPU and the int8 KV cache add almost nothing beyond the weight quantization.
+
+### Needle in a haystack
+
+- **Settings:** shipped configuration (int8 KV, drafter on, prompt cache off, temperature 0, thinking off).
+- **Haystack:** natural English text (WikiText-2 test, no repetition), with a fresh random 12-character passcode per cell at 10%, 50% or 90% depth. Prompt sizes were measured with the engine's tokenizer and are within 2% of the target.
+- **Pass rule:** the exact passcode appears in the reply.
+
+| context | 10% | 50% | 90% | time per request |
+|---|---|---|---|---|
+| 4K | ✓ | ✓ | ✓ | 0.2–0.4 s |
+| 16K | ✓ | ✓ | ✓ | 0.8–1.0 s |
+| 32K | ✓ | ✓ | ✓ | 1.6–1.8 s |
+| 64K | ✓ | ✓ | ✓ | 3.4–3.6 s |
+| 128K (130,436 tokens) | ✓ | ✓ | ✓ | 7.3 s |
+| 256K (258,582 tokens) | ✓ | ✓ | ✓ | 15.6–15.9 s |
+
+**18 / 18 retrieved.** At 256K the server used 44.4 GiB of the card's 96 GB. One 64K reply quoted the passcode inside a sentence instead of alone; the passcode was exact.
+
+### Task checks
+
+Shipped configuration, temperature 0, thinking off. Every check is graded objectively.
+
+| check | result | grading |
+|---|---|---|
+| Code: 10 small Python functions | **10 / 10** | the generated function is run against 5–7 hidden asserts in a subprocess |
+| Math and reasoning: 15 problems | **15 / 15** | exact numeric final answer |
+| JSON: 8 schema prompts | **8 / 8 parse, 7 / 8 match the schema** | `jsonschema` validation |
+| Multilingual: zh, es, fr, de, ja, ru, ar, hi | **8 / 8** | correct answer, written in the requested script |
+
+- **Drafts on vs off.** All 41 replies are byte-identical with drafts on and drafts off.
+- **The JSON miss.** One prompt ("an array of exactly 3 objects with id and active") was answered with `{"error": "Your request was rejected by the safety system."}`. Fed through BF16 token by token, BF16 agrees on 13 of its 14 tokens including the `{"error": "` opening and differs only at the next word ("No", p = 0.51, instead of "Your"), so the refusal is the model's own behaviour, not a quantization artifact.
+- **BF16 on the task replies.** Across all 41 replies (3,944 tokens), BF16 picks a different token at 2.0% of positions; 16 of the 41 replies would come out identical under BF16 greedy. The differences are low-margin choices, mostly how an answer starts and line breaks; the engine's answers stay correct on every check above.
+
+### Caveats
+
+- KL and perplexity are measured on prompt-pass (teacher-forced) logits in 2048-token chunks, which read K/V back from the int8 cache. Long-context retrieval is covered separately by the needle test.
+- Task-check sample sizes are small (8–15 per category). They are sanity checks, not benchmark scores.
+- Code tests ran in a temporary directory with a minimal environment and use no network.
 
 ---
 
