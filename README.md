@@ -342,13 +342,36 @@ replies to the same prompt.
 | Launch folding (MoE 7 → 5 launches/layer, drafter 139 → ~109, GDN and producer folds) | fewer, wider kernels |
 | Hyper-connection boundary: 7–8 launches → 3, front half spread over rows × 4 CTAs, PDL with early trigger and weight prefetch before the wait | the largest single-user kernel wins |
 | Row-invariant verify (1-row decode uses the multi-row kernels) | made drafts-on output bit-identical to drafts-off |
-| Persistent hyper-connection boundary for ≥ 5 verify rows; one-launch boundary for 17–64 rows | multi-stream (4–8 users) |
+| Persistent hyper-connection boundary for ≥ 5 verify rows; one-launch boundary for 17–64 rows | multi-stream: c4 +8.1%, c8 +4.3% per user, c1 unchanged |
 | Prefill: tuned split-K for 129–2048-row dense GEMM, right-sized MoE staging, pipelined GDN scan | TTFT |
 | Restricted drafter vocabulary, merged drafter trunk launches, Engram tables on the GPU | drafter round cost |
 | PDL on three more target-layer edges | single user |
 | Calibrated, floored draft pricing and measured shared-round pricing for continuous batching | 4–16 streams |
 | Copy-ahead drafting | JSON and code edits |
-| 4-bit drafting head for small batches | single user and 4 users |
+| 4-bit drafting head for small batches | c1 +0.7–1.0%, c4 +0.5%, c8 flat |
+
+## What the patch contains
+
+The release branch carries **185 commits**; the repo ships their **squashed diff** as one patch, so a clean
+checkout of the base plus `git apply` reproduces the release tree exactly.
+
+`patches/tensorfold-qwen4-fitq-sm120.patch`: **214 files, +65,647 / −872**, against
+`2866350d5c4230832e5f2807f9e78d6172056275`.
+
+| area | files | lines | what it adds |
+|---|---:|---:|---|
+| `zig/kernels/cuda/fitq_*` | 38 | +16,460 | FITQ kernels: load, rotate, fuse, decode, prefill, MoE and mix, for `t4`, `t6`, `plain8` and `int8row` codes |
+| `zig/kernels/cuda/qwen4_*` | 8 | +17,366 | Qwen4 kernels: hyper-connection boundary (single-launch, persistent and wide), GDN scan, attention, MoE producers, shared-expert paths |
+| `zig/kernels/cuda/` (other) | 14 | +1,750 | shared kernel helpers and edits the new paths call |
+| `zig/src/cuda/fitq*` | 13 | +5,835 | host bindings, tile planners and work estimators for the FITQ kernels |
+| `zig/src/families/qwen4/*` | 33 | +14,548 | the serving family: prompt and decode paths, lanes, DFlash2 drafter, Engram tables, prompt cache, GDN and MoE wiring |
+| `zig/src/` (core, server, other) | 87 | +6,994 | API and timing, lane core, I/O, config validation |
+| `zig/tests/*` | 12 | +1,756 | host tests and FITQ golden fixtures (`drafter.fitq`, `ends.fitq`, `rows.fitq`, `EXPECTED.json`) |
+| build wiring | 6 | +62 | `build.zig` / `zig/build` entries for the new kernels and tests |
+
+The commit history on the release branch is readable per change — `git log --oneline 2866350d5c..d5fdbbfd76` —
+and most subjects carry their own measured delta. The patch itself is not split by behaviour; if it is ever sent
+upstream it goes as separate pull requests, one behaviour each.
 
 ## Known limits
 
