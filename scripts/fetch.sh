@@ -34,7 +34,8 @@ done
 MODEL_FILES=(config.json generation_config.json tokenizer_config.json tokenization_qwen4.py
              tiktoken.model preprocessor_config.json processor_config.json video_preprocessor_config.json
              processing_qwen4.py qwen4_detector.py encoding_qwen4.py fitq_stats.json LICENSE model.fitq)
-DRAFTER_FILES=(config.json LICENSE model.fitq)
+DRAFTER_FILE=Qwen4-35B-A3B-DFlash2-FITQ-8.00bpw-Morrowmake.fitq
+DRAFTER_FILES=(config.json README.md "$DRAFTER_FILE" "$DRAFTER_FILE.sha256")
 
 AUTH=()
 [[ -n "${HF_TOKEN:-}" ]] && AUTH=(-H "Authorization: Bearer $HF_TOKEN")
@@ -61,7 +62,7 @@ if (( VERIFY )); then
   else
     printf 'no pinned sha256 for pack %s; compare with the model card table\n' "$PACK"
   fi
-  printf '%s  %s\n' 074424d6f9fcefbb37cdaa0cf7af6b54b9cbb2db77738b01c6a3dad7a432ef0d "$DRAFTER_DIR/model.fitq" \
+  printf '%s  %s\n' 074424d6f9fcefbb37cdaa0cf7af6b54b9cbb2db77738b01c6a3dad7a432ef0d "$DRAFTER_DIR/$DRAFTER_FILE" \
     | sha256sum -c -
 fi
 printf 'model:   %s\ndrafter: %s\n' "$MODEL_DIR" "$DRAFTER_DIR"
