@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # Copyright 2026 GPTware
 # SPDX-License-Identifier: Apache-2.0
-"""Cold prefill: time to first token at ~1k, ~4k and ~16k prompt tokens.
+"""Cold prefill: time to first token from ~1K to ~128K prompt tokens.
 
-Fresh server per round (that is what makes the prompt cold), one request per size, max_tokens 1.
-Prefill rate = prompt_tokens / ttft. Needs --bin/--pack/--drafter; --url is not accepted because every
-round restarts the server.
+Fresh server per round (that is what makes the prompt cold), one request per size, max_tokens 1 with ignore_eos
+(the request decodes nothing). Servers run with --prompt-cache-gib 0; the harness checks prompt_cache_mib=0 in
+every server log and cached=0 on every request. Prefill rate = prompt_tokens / ttft. --context must exceed the
+largest size plus the chat-template tokens (e.g. --context 139264 for 131072). Needs --bin/--pack/--drafter;
+--url is not accepted because every round restarts the server.
 """
 import statistics as S, sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -13,11 +15,16 @@ import common as C
 
 a = C.common_args(__doc__, 8083)
 a.set_defaults(reps=5)
+a.add_argument("--sizes", default="1024,4096,8192,16384,32768,65536,131072",
+               help="comma-separated target prompt sizes in tokens")
 args = a.parse_args()
 if args.url:
     raise SystemExit("ttft_rel.py restarts the server every round; pass --bin/--pack/--drafter, not --url")
 if not (args.bin and args.pack):
     raise SystemExit("pass --bin and --pack")
+sizes = [int(x) for x in args.sizes.split(",")]
+if max(sizes) >= args.context:
+    raise SystemExit(f"--context {args.context} must exceed the largest size {max(sizes)} plus the chat template")
 
 def count(base, text):
     try:
@@ -42,11 +49,11 @@ def build(base, target, i):
 rows = {}
 for rep in range(args.reps):
     s = C.Server(args.bin, args.pack, args.drafter, port=args.port, context=args.context,
-                 parallel=args.parallel, gpu=args.gpu, log=f"{os.path.splitext(args.log or 'ttft')[[0][0]]}_r{rep}.log"
-                 if args.log else f"ttft_r{rep}.log")
+                 parallel=args.parallel, gpu=args.gpu,
+                 log=f"{os.path.splitext(args.log)[0] if args.log else 'ttft'}_r{rep}.log")
     try:
         C.chat(s.base, C.TTFT_BASES[0][:200], 1, temp=0.0, thinking=False, ignore_eos=True)  # warm-up
-        for target, i in ((1024, 0), (4096, 1), (16000, 2)):
+        for i, target in enumerate(sizes):
             text, approx = build(s.base, target, i)
             r = C.chat(s.base, f"[r{rep}] {text}", 1, temp=0.0, thinking=False, ignore_eos=True)
             C.assert_cache_off([r])
@@ -63,7 +70,7 @@ for target, row in sorted(rows.items()):
                        ttft_median=S.median(ttfts), ttft_min=min(ttfts), ttft_max=max(ttfts),
                        tps_median=S.median([r["tps"] for r in row]))
     v = out[target]
-    print(f"  ~{target:5d}  {v['tokens']:6d} tokens  TTFT {v['ttft_median']:.3f}s "
-          f"({v['ttft_min']:.3f}-{v['ttft_max']:.3f})  {v['tps_median']:,.0f} tok/s")
+    print(f"  ~{target:6d}  {v['tokens']:7d} tokens  TTFT {v['ttft_median']:.3f}s "
+          f"({v['ttft_min']:.3f}-{v['ttft_max']:.3f})  {v['tps_median']:,.0f} tok/s", flush=True)
 
 C.dump(args, out)

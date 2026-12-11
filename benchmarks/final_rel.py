@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # Copyright 2026 GPTware
 # SPDX-License-Identifier: Apache-2.0
-"""Decode matrix: users x content type, greedy or default sampling, 512 forced tokens per request.
+"""Decode matrix: users x content type, greedy or default sampling, natural stop capped at --tokens per request.
 
-Same method as the one-card Qwen3.8 release: `conc` concurrent streamed requests of one natural prompt per
-content type (each request gets its own nonce, so no request reuses another's prefix), exactly `--tokens`
-generated tokens (`min_tokens` = `max_tokens`), `--reps` repetitions per cell.
+`conc` concurrent streamed requests of one natural prompt per content type (each request gets its own nonce, so no
+request reuses another's prefix), `--reps` repetitions per cell. Replies stop at the model's own end of sequence
+(ignore_eos=false, no min_tokens) or at max_tokens = --tokens (default 512), whichever comes first.
 
   aggregate tok/s = (all completion tokens - conc) / (last stream's end - first stream's first token)
   per stream      = median over streams of (completion tokens - 1) / its decode time
