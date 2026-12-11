@@ -97,7 +97,7 @@ harness: [`benchmarks/final_rel.py`](benchmarks/final_rel.py).
 | Patch | [`patches/tensorfold-qwen4-fitq-sm120.patch`](patches/tensorfold-qwen4-fitq-sm120.patch) (214 files) |
 | Binary | `tensorfold-native`, sha256 `ee071fa9114ff0f63049f4d6eb8bb3da37be0f0dbb80bb533c28fb370e837427` |
 | Build | `zig build -Dnvcc=<cuda>/bin/nvcc -Dsm=120 -Dcpu=x86_64_v3 -Doptimize=fast -Dstrip=true native` (Zig 0.17.0, nvcc 13.2.78) |
-| Model pack | `Qwen4-35B-A3B-FITQ-et4-dt6-cbroad`: `model.fitq` 39.86 GB, sha256 `ceb3832ba8e6d59a0b98c08e7e743ba352015169a2f0c58760a5fd5b86f64fbb` |
+| Model pack | [`GPTware/Qwen4-35B-A3B-FITQ`](https://huggingface.co/GPTware/Qwen4-35B-A3B-FITQ) `et4-dt6`: `model.fitq` 39.86 GB, sha256 `ceb3832ba8e6d59a0b98c08e7e743ba352015169a2f0c58760a5fd5b86f64fbb` (7 more packs in the same repo) |
 | Pack bits | **4.294 bpw** across all GPU weights (35.5B params, 19.0 GB): routed experts **4.017 bpw**, dense/attention/GDN/shared/indexer **6-bit**, head 8-bit, embeddings and vision 8-bit rows; the 20.5B-param n-gram table (8-bit, 20.8 GB) is outside that figure: the engine looks it up from host RAM, or copies it to VRAM (its default, ~19.4 GiB) |
 | Drafter | `Qwen4-35B-A3B-DFlash2-FITQ-8.00bpw-Morrowmake` (5 layers, block of 8, up to 7 drafts per round), 499 MB, sha256 `074424d6f9fcefbb37cdaa0cf7af6b54b9cbb2db77738b01c6a3dad7a432ef0d` |
 | GPU | NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition (sm_120, 188 SMs, 96 GB), 300 W limit, VBIOS 98.02.6A.00.03 |
@@ -347,7 +347,7 @@ Shipped configuration, temperature 0, thinking off. Every check is graded object
 - Task-check sample sizes are small (8–15 per category). They are sanity checks, not benchmark scores.
 - Code tests ran in a temporary directory with a minimal environment and use no network.
 
-## Exactness and stability (release binary)
+### Exactness and stability gates (release binary)
 
 | gate | result | harness |
 |---|---|---|
@@ -361,7 +361,7 @@ byte-compared against the code they replaced, on real weights.
 ## Progression on this card
 
 Three builds measured back to back in one run with the same harness (3 reps, median, prompt cache off: 9/9 server
-logs `prompt_cache_mib=0`, 126/126 requests `cached=0`). Per-stream figures use the decode window; totals use wall time (see [Performance at a glance](#performance-at-a-glance)).
+logs `prompt_cache_mib=0`, 126/126 requests `cached=0`). Per-stream figures use the decode window; totals use wall time (see [Results](#results)).
 out-final5 was the first integrated t4/t6 build
 (2026-12-08); out-final21 was the 2026-12-09 midday build.
 
@@ -433,8 +433,10 @@ upstream it goes as separate pull requests, one behaviour each.
 git clone https://github.com/ashhart/TensorFold.git tensorfold
 ./scripts/build.sh --tensorfold tensorfold --cuda /usr/local/cuda --out ./out
 
-# 2. fetch the model pack and the drafter (set the two repo ids first; see scripts/fetch.sh)
-MODEL_REPO=<hf-org>/<model-pack> DRAFTER_REPO=<hf-org>/<drafter> ./scripts/fetch.sh --dir ./weights
+# 2. fetch the release pack (et4-dt6) and the drafter from Hugging Face
+./scripts/fetch.sh --dir ./weights --pack et4-dt6 --verify
+#    other packs live in the same repo: --pack et3-dt6|et3-dp8|et4-dp8|et4-dt8|et6-dt6|et6-dp8|et6-dt8
+#    https://huggingface.co/GPTware/Qwen4-35B-A3B-FITQ
 
 # 3. serve
 ./scripts/serve.sh --bin ./out/native/bin/tensorfold-native \
