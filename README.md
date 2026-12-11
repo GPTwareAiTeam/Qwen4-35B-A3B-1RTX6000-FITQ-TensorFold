@@ -52,6 +52,10 @@ harnesses: [Results](#results), [Exactness](#exactness-and-stability-release-bin
 
 ### Decode matrix, 512 forced tokens (`final.py` method)
 
+> **Provenance:** measured 2026-12-10 on the release binary and pack, after the release suite was frozen.
+> It is not part of `RELEASE_NOTES.md`; the release suite sweeps concurrency on the prose prompt only. Kept
+> separate and labelled for that reason.
+
 Same streaming method as the Qwen3.8 one-card release: `conc` concurrent requests, one natural prompt per content
 type, a fresh nonce per request (no shared prefix), exactly 512 generated tokens, 3 reps per cell, medians.
 Aggregate tok/s is (all completion tokens − users) / (last stream's end − first stream's first token); per-stream
