@@ -19,8 +19,9 @@ off** and **natural-length replies**. The tables can be reproduced end to end wi
 One binary (`out-final27`), one GPU, prompt cache off, natural-length replies, 300 W cap. Two timing windows are
 reported and they are not interchangeable: **per-stream** tok/s is (completion tokens − 1) / (last token − first
 token), which excludes the prompt pass and queueing; **aggregate** tok/s is all streams' completion tokens / wall
-time, which includes both. Aggregate is therefore not per-stream × streams. Every row is repeated with its spread
-in [Results](#results).
+time, which includes both. Aggregate is therefore not per-stream × streams. Example: at 4 streams the code case reports 1,200.1 aggregate
+and 406.3 per stream, and 406.3 × 4 is larger than the aggregate because the aggregate also carries each
+stream's prompt pass and the queueing around it. Every row is repeated with its spread in [Results](#results).
 
 | measurement | result |
 |---|---|
