@@ -50,6 +50,40 @@ Every server ran with `--prompt-cache-gib 0`, and every request reported `cached
 harnesses: [Results](#results), [Exactness](#exactness-and-stability-release-binary),
 [Quality & Fidelity](#quality--fidelity).
 
+### Decode matrix, 512 forced tokens (`final.py` method)
+
+Same streaming method as the Qwen3.8 one-card release: `conc` concurrent requests, one natural prompt per content
+type, a fresh nonce per request (no shared prefix), exactly 512 generated tokens, 3 reps per cell, medians.
+Aggregate tok/s is (all completion tokens − users) / (last stream's end − first stream's first token); per-stream
+medians, min–max and TTFT are in the raw JSON. Server: 16 slots, int8 KV, prompt cache off, DFlash2 on.
+
+Greedy, temperature 0, aggregate tok/s:
+
+| users | prose | chat | code | math |
+|---|---|---|---|---|
+| 1 | 318 | 370 | 672 | 724 |
+| 2 | 515 | 555 | 933 | 1,014 |
+| 4 | 725 | 855 | 1,485 | 1,552 |
+| 8 | 1,221 | 1,324 | 2,111 | 2,277 |
+| 12 | 1,501 | 1,672 | 2,518 | 2,663 |
+| 16 | 1,694 | 1,887 | 2,733 | 2,761 |
+
+Default sampling (the checkpoint's `generation_config.json`: temperature 1.0, top_p 0.95, top_k 20), aggregate
+tok/s:
+
+| users | prose | chat | code | math |
+|---|---|---|---|---|
+| 1 | 308 | 359 | 610 | 715 |
+| 2 | 479 | 576 | 941 | 922 |
+| 4 | 700 | 813 | 1,315 | 1,436 |
+| 8 | 1,154 | 1,319 | 1,933 | 2,036 |
+| 12 | 1,434 | 1,633 | 2,362 | 2,325 |
+| 16 | 1,575 | 1,861 | 2,566 | 2,653 |
+
+These cells force every reply to 512 tokens, so they are not comparable with the natural-length tables above,
+which stop at EOS. Raw: [`benchmarks/results/final_rel_out-final27.json`](benchmarks/results/final_rel_out-final27.json),
+harness: [`benchmarks/final_rel.py`](benchmarks/final_rel.py).
+
 ## Release
 
 | item | value |
